@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adapter;
 mod ble;
 mod duty;
 mod font;
@@ -64,6 +65,7 @@ struct Ctx {
     save_timer: Timer,
     banner_timer: Timer,
     resend_timer: Timer,
+    tray: RefCell<Option<AppTray>>,
 }
 
 thread_local! {
@@ -153,6 +155,31 @@ impl Ctx {
         if let Some(w) = self.worker.borrow().as_ref() {
             w.submit(job);
         }
+    }
+
+    fn show_window(&self) {
+        let ui = self.ui();
+        let _ = ui.show();
+        ui.window().set_minimized(false);
+        // The native window may only exist after this event is handled.
+        Timer::single_shot(Duration::from_millis(100), platform::focus_main_window);
+    }
+
+    /// Quit, asking first when that would stop automatic sending.
+    fn request_quit(&self) {
+        if self.allow_close.get() || !self.store.lock().unwrap().settings.auto_send || platform::service_running() {
+            let _ = slint::quit_event_loop();
+            return;
+        }
+        self.show_window();
+        self.confirm(
+            Pending::Close,
+            "Uygulama kapatılsın mı?",
+            "Otomatik gönderim yalnızca uygulama açıkken çalışır. Kapatırsanız nöbet günü değişince panel güncellenmez.",
+            "Kapat",
+            false,
+        );
+        self.ui().set_confirm_alt(ss("Simge durumuna küçült"));
     }
 
     fn save_soon(&self) {
@@ -249,6 +276,8 @@ impl Ctx {
         ui.set_resend_reappear(s.resend_on_reappear);
         ui.set_scan_interval(s.scan_interval_s.clamp(5, 600) as i32);
         ui.set_confirm_send(s.confirm_before_send);
+        ui.set_start_minimized(s.start_minimized);
+        ui.set_close_to_tray(s.close_to_tray);
         ui.set_gif_budget(s.gif_budget_kb.clamp(8, 200) as i32);
         ui.set_free_text(ss(&s.free_text));
         self.refresh_panel_info();
@@ -303,6 +332,8 @@ impl Ctx {
             s.resend_on_reappear = ui.get_resend_reappear();
             s.scan_interval_s = ui.get_scan_interval().clamp(5, 600) as u32;
             s.confirm_before_send = ui.get_confirm_send();
+            s.start_minimized = ui.get_start_minimized();
+            s.close_to_tray = ui.get_close_to_tray();
             s.gif_budget_kb = ui.get_gif_budget().clamp(8, 200) as u32;
         }
         self.save_soon();
@@ -681,6 +712,7 @@ impl Ctx {
                     PanelState::Service => ("Arka plan servisi çalışıyor".to_string(), 1),
                     PanelState::Searching => (ui.get_panel_text().to_string(), ui.get_panel_kind()),
                     PanelState::Online { name, rssi } => (format!("{name} hazır · {rssi} dBm"), 1),
+                    PanelState::AdapterHung => ("Bluetooth yanıt vermiyor".to_string(), 2),
                     PanelState::Offline { .. } => ("Panel görünmüyor".to_string(), 2),
                 };
                 let summary = match &state {
@@ -688,8 +720,12 @@ impl Ctx {
                     PanelState::Service => "Otomatik gönderimi Windows servisi yapıyor; bu pencere kapalıyken de çalışır.".into(),
                     PanelState::Searching => self.panel_state.borrow().clone(),
                     PanelState::Online { name, .. } => format!("Panel {name} menzilde."),
+                    PanelState::AdapterHung => adapter::HUNG.into(),
                     PanelState::Offline { detail } => detail.clone(),
                 };
+                if let Some(t) = self.tray.borrow().as_ref() {
+                    t.set_status(ss(&text));
+                }
                 ui.set_panel_text(ss(text));
                 ui.set_panel_kind(kind);
                 *self.panel_state.borrow_mut() = summary;
@@ -706,6 +742,10 @@ impl Ctx {
                     ui.set_panel_kind(1);
                 }
                 self.banner(ok, &title, &detail);
+            }
+            Event::Alert { title, text } => {
+                self.banner(false, &title, &text);
+                platform::alert(&title, &text);
             }
             Event::StoreChanged => {
                 self.refresh_panel_info();
@@ -754,9 +794,23 @@ fn main() {
         service::run();
         return;
     }
-    // Maintenance: NobetPanel.exe --command info|show-slot N|delete-slot N|clear|raw HEX
+    // Maintenance: NobetPanel.exe --command info|adapter|show-slot N|delete-slot N|clear|raw HEX
     if let Some(i) = args.iter().position(|a| a == "--command") {
         let name = args.get(i + 1).map(String::as_str).unwrap_or("");
+        if name == "adapter" {
+            // Read-only: looks at the PC's adapter, not at the panel.
+            let day = adapter::timeouts_within(Duration::from_secs(24 * 3600));
+            logfile::write(
+                "INFO",
+                &format!(
+                    "Bluetooth adaptörü: {} · {} · son 24 saatte yanıtsız komut (en çok 64 sayılır): {}",
+                    adapter::instance_ids().join(", "),
+                    if adapter::is_hung() { "YANIT VERMİYOR" } else { "yanıt veriyor" },
+                    day.map(|n| n.to_string()).unwrap_or_else(|e| e)
+                ),
+            );
+            std::process::exit(0);
+        }
         let arg = args.get(i + 2).cloned().unwrap_or_default();
         let n = arg.parse::<u8>().unwrap_or(1);
         let cmd = match name {
@@ -797,7 +851,7 @@ fn main() {
         std::process::exit(headless_send(has("--quiet")));
     }
     if !platform::single_instance() {
-        if !has("--minimized") {
+        if !has("--minimized") && !platform::request_show() {
             platform::message_box(
                 "Nöbetçi Eczane Paneli",
                 "Uygulama zaten çalışıyor (görev çubuğuna bakın). İki kopya aynı panele aynı anda bağlanmaya çalışırdı.",
@@ -850,6 +904,7 @@ fn run_ui(minimized: bool) -> Result<(), slint::PlatformError> {
         save_timer: Timer::default(),
         resend_timer: Timer::default(),
         banner_timer: Timer::default(),
+        tray: RefCell::new(None),
     });
     CTX.with(|x| *x.borrow_mut() = Some(c.clone()));
 
@@ -1199,18 +1254,14 @@ fn run_ui(minimized: bool) -> Result<(), slint::PlatformError> {
     // Closing with automatic mode on would silently stop daily sends.
     ui.window().on_close_requested(|| {
         let Some(c) = ctx() else { return CloseRequestResponse::HideWindow };
-        if c.allow_close.get() || !c.store.lock().unwrap().settings.auto_send || platform::service_running() {
-            let _ = slint::quit_event_loop();
-            return CloseRequestResponse::HideWindow;
+        if c.store.lock().unwrap().settings.close_to_tray {
+            if c.tray.borrow().is_some() {
+                return CloseRequestResponse::HideWindow;
+            }
+            c.ui().window().set_minimized(true);
+            return CloseRequestResponse::KeepWindowShown;
         }
-        c.confirm(
-            Pending::Close,
-            "Uygulama kapatılsın mı?",
-            "Otomatik gönderim yalnızca uygulama açıkken çalışır. Kapatırsanız nöbet günü değişince panel güncellenmez.",
-            "Kapat",
-            false,
-        );
-        c.ui().set_confirm_alt(ss("Simge durumuna küçült"));
+        c.request_quit();
         CloseRequestResponse::KeepWindowShown
     });
 
@@ -1236,12 +1287,54 @@ fn run_ui(minimized: bool) -> Result<(), slint::PlatformError> {
         }
     });
 
-    ui.show()?;
-    if minimized {
-        ui.window().set_minimized(true);
+    match AppTray::new() {
+        Ok(tray) => {
+            tray.on_open(|| {
+                if let Some(c) = ctx() {
+                    c.show_window();
+                }
+            });
+            tray.on_quit(|| {
+                if let Some(c) = ctx() {
+                    c.request_quit();
+                }
+            });
+            tray.show()?;
+            *c.tray.borrow_mut() = Some(tray);
+        }
+        Err(e) => c.log(Level::Warn, &format!("Bildirim alanı simgesi oluşturulamadı: {e}")),
+    }
+    // A second launch (desktop shortcut) shows this window instead.
+    let show_requests = platform::ShowRequests::listen();
+    let show_timer = Timer::default();
+    show_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+        if show_requests.take() {
+            if let Some(c) = ctx() {
+                c.show_window();
+            }
+        }
+    });
+
+    let (start_minimized, close_to_tray) = {
+        let s = &store.lock().unwrap().settings;
+        (minimized || s.start_minimized, s.close_to_tray)
+    };
+    if !(start_minimized && close_to_tray && c.tray.borrow().is_some()) {
+        ui.show()?;
+        if start_minimized {
+            // The native window is created once the event loop runs; minimizing
+            // it before that has no effect.
+            let weak = ui.as_weak();
+            Timer::single_shot(Duration::from_millis(50), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.window().set_minimized(true);
+                }
+            });
+        }
     }
     slint::run_event_loop_until_quit()?;
     let _ = ui.hide();
+    c.tray.borrow_mut().take();
 
     // Flush settings and stop the worker cleanly (closes any BLE connection).
     let _ = store.lock().unwrap().save();

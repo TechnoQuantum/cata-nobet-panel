@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 
+use crate::adapter::{self, Action, Watchdog};
 use crate::ble::{self, format_address, parse_address, Connection, Delivery, Found};
 use crate::duty::today_duty_date;
 use crate::font::BitmapFont;
@@ -71,6 +72,8 @@ pub enum PanelState {
     Searching,
     Online { name: String, rssi: i16 },
     Offline { detail: String },
+    /// The PC's own Bluetooth adapter is hung; says nothing about the panel.
+    AdapterHung,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +85,8 @@ pub enum Event {
     Devices(Vec<Found>),
     Done { ok: bool, title: String, detail: String },
     StoreChanged,
+    /// Needs the user's attention even when the window is minimized.
+    Alert { title: String, text: String },
 }
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
@@ -98,7 +103,7 @@ impl Worker {
             .name("ble-worker".into())
             .spawn(move || {
                 ble::init_thread();
-                let mut st = State { store, emit, online: None, misses: 0, failures: 0, backoff_until: None, no_record_logged: None, last_keepalive: None, keepalive_failed: false };
+                let mut st = State { store, emit, online: None, misses: 0, failures: 0, backoff_until: None, no_record_logged: None, last_keepalive: None, keepalive_failed: false, watchdog: Watchdog::default(), scan_error: None };
                 let mut next_check = Instant::now() + Duration::from_secs(2);
                 // Both processes watch the shared data file for the other's changes.
                 let poll = Duration::from_secs(2);
@@ -152,7 +157,7 @@ pub fn send_blocking(store: Arc<Mutex<Store>>, source: Source, label: &str) -> R
             *sink.lock().unwrap() = Some((ok, detail));
         }
     });
-    let mut st = State { store, emit, online: None, misses: 0, failures: 0, backoff_until: None, no_record_logged: None, last_keepalive: None, keepalive_failed: false };
+    let mut st = State { store, emit, online: None, misses: 0, failures: 0, backoff_until: None, no_record_logged: None, last_keepalive: None, keepalive_failed: false, watchdog: Watchdog::default(), scan_error: None };
     let lock = crate::platform::NamedLock::acquire(BLE_LOCK, Duration::from_secs(90));
     if !lock.held() {
         return Err("Arka plan servisi panelle bağlantıda; 90 saniye beklendi.".into());
@@ -176,7 +181,7 @@ pub fn command_blocking(store: Arc<Mutex<Store>>, cmd: DeviceCommand) -> Result<
     if !lock.held() {
         return Err("Arka plan servisi panelle bağlantıda; 90 saniye beklendi.".into());
     }
-    let mut st = State { store, emit, online: None, misses: 0, failures: 0, backoff_until: None, no_record_logged: None, last_keepalive: None, keepalive_failed: false };
+    let mut st = State { store, emit, online: None, misses: 0, failures: 0, backoff_until: None, no_record_logged: None, last_keepalive: None, keepalive_failed: false, watchdog: Watchdog::default(), scan_error: None };
     st.job_command(cmd);
     let result = outcome.lock().unwrap().take();
     match result {
@@ -196,6 +201,9 @@ struct State {
     no_record_logged: Option<NaiveDate>,
     last_keepalive: Option<Instant>,
     keepalive_failed: bool,
+    watchdog: Watchdog,
+    /// Last automatic scan error, so each one is logged only once.
+    scan_error: Option<String>,
 }
 
 struct Target {
@@ -280,6 +288,7 @@ impl State {
                 if s.device_name.is_empty() { s.device_address.clone() } else { s.device_name.clone() },
                 found.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ")
             )),
+            None if adapter::is_hung() => Err(adapter::HUNG.into()),
             None => Err(format!(
                 "{DEVICE_PREFIX} ile başlayan panel bulunamadı. Panel açık mı? Telefon uygulaması panele bağlıysa kapatın (panel aynı anda tek bağlantı kabul eder)."
             )),
@@ -373,7 +382,11 @@ impl State {
                 (self.emit)(Event::Done {
                     ok: false,
                     title: "Panel bulunamadı".into(),
-                    detail: "Panel açık ve yakında olmalı; telefon uygulaması panele bağlıysa kapatın.".into(),
+                    detail: if adapter::is_hung() {
+                        adapter::HUNG.into()
+                    } else {
+                        "Panel açık ve yakında olmalı; telefon uygulaması panele bağlıysa kapatın.".into()
+                    },
                 });
             }
             Ok(list) => {
@@ -604,6 +617,9 @@ impl State {
             }
             Err(e) => report.push(format!("Tarama hatası: {e}")),
         }
+        if adapter::is_hung() {
+            report.push(adapter::HUNG.into());
+        }
         (self.emit)(Event::Busy(Some("Bağlantı testi: bağlanılıyor…".into())));
         let t0 = Instant::now();
         match self.connect(&s) {
@@ -658,6 +674,34 @@ impl State {
         (self.emit)(Event::Busy(None));
     }
 
+    /// Handle a hung (or recovered) adapter; returns `hung` for convenience.
+    fn check_adapter(&mut self, hung: bool, mode: AutoMode) -> bool {
+        // With the service running, the window only informs the user; the
+        // service does the work and writes the log.
+        let quiet = mode == AutoMode::Window && crate::platform::service_running();
+        match self.watchdog.step(Instant::now(), hung) {
+            Action::Restart(n) if mode == AutoMode::Service => {
+                self.log(Level::Warn, format!("Bluetooth adaptörü yanıt vermiyor; yeniden başlatılıyor ({n}. deneme)."));
+                match adapter::restart() {
+                    Ok(()) => self.log(Level::Info, "Bluetooth adaptörü yeniden başlatıldı; panel aranıyor."),
+                    Err(e) => self.log(Level::Warn, format!("Bluetooth adaptörü yeniden başlatılamadı: {e}")),
+                }
+            }
+            Action::Alert => {
+                if !quiet {
+                    self.log(Level::Error, adapter::HUNG);
+                }
+                (self.emit)(Event::Alert { title: adapter::ALERT_TITLE.into(), text: adapter::ALERT_TEXT.into() });
+            }
+            Action::Recovered if !quiet => self.log(Level::Ok, "Bluetooth adaptörü yeniden yanıt veriyor."),
+            _ => {}
+        }
+        if hung {
+            (self.emit)(Event::Panel(PanelState::AdapterHung));
+        }
+        hung
+    }
+
     fn auto_tick(&mut self, mode: AutoMode) {
         let s = self.settings();
         if !s.auto_send {
@@ -665,7 +709,9 @@ impl State {
             return;
         }
         if mode == AutoMode::Window && crate::platform::service_running() {
-            (self.emit)(Event::Panel(PanelState::Service));
+            if !self.check_adapter(adapter::is_hung(), mode) {
+                (self.emit)(Event::Panel(PanelState::Service));
+            }
             return;
         }
         let lock = crate::platform::NamedLock::acquire(BLE_LOCK, Duration::from_secs(30));
@@ -679,9 +725,18 @@ impl State {
         }
         (self.emit)(Event::Panel(PanelState::Searching));
         let found = match ble::scan(Duration::from_secs(5), parse_address(&s.device_address), &|f| Self::matches(&s, f)) {
-            Ok(f) => f,
+            Ok(f) => {
+                self.scan_error = None;
+                f
+            }
             Err(e) => {
-                (self.emit)(Event::Panel(PanelState::Offline { detail: e }));
+                if self.scan_error.as_ref() != Some(&e) {
+                    self.log(Level::Warn, format!("Otomatik tarama yapılamadı: {e}"));
+                    self.scan_error = Some(e.clone());
+                }
+                if !self.check_adapter(adapter::is_hung(), mode) {
+                    (self.emit)(Event::Panel(PanelState::Offline { detail: e }));
+                }
                 return;
             }
         };
@@ -694,12 +749,17 @@ impl State {
                 }
                 self.online = Some(false);
             }
+            // Two misses first: one empty scan is normal with a weak signal.
+            if self.misses >= 2 && self.check_adapter(adapter::is_hung(), mode) {
+                return;
+            }
             (self.emit)(Event::Panel(PanelState::Offline {
                 detail: "Panel görünmüyor (kapalı, menzil dışında veya telefona bağlı).".into(),
             }));
             return;
         };
         self.misses = 0;
+        self.check_adapter(false, mode);
         let reappeared = self.online == Some(false);
         self.online = Some(true);
         self.remember_device(&dev);

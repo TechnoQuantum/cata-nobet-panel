@@ -186,6 +186,13 @@ pub struct Settings {
     /// Ask before every manual send, showing exactly what goes to the panel.
     #[serde(default = "d_true")]
     pub confirm_before_send: bool,
+    // ---- New in 2.1 ----
+    /// Start minimized on every launch, not only at sign-in.
+    #[serde(default)]
+    pub start_minimized: bool,
+    /// The window's close button hides it in the notification area.
+    #[serde(default = "d_true")]
+    pub close_to_tray: bool,
 }
 
 impl Default for Settings {

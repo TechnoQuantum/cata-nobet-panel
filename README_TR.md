@@ -23,6 +23,8 @@ Kaldırmak için kurulum klasöründeki `uninstall.ps1` dosyasını çalıştır
 - **Yeniden başlamaya dayanıklı:** İçerik paneldeki bir program yuvasına kaydedilir (varsayılan: slot 1) ve panelin açılış programı olarak seçilir. 1.x sürümü logolu yazıyı geçici canlı ekrana gönderiyordu. Bu yüzden panel yeniden başlayınca varsayılan "LED" ekranına dönüyordu.
 - **Teslim onayı:** Her veri parçası ve her komut için panelin onayı beklenir. Gönderim, panel onaylamadan başarılı sayılmaz. Başarısız gönderim üç kez denenir. Otomatik denemeler arasındaki bekleme 30 saniyeden başlayıp 10 dakikaya kadar uzar.
 - **Değişince yeniden gönderir:** Bugünün kaydı ya da görünüm ayarlarından biri değişince panel kendiliğinden güncellenir. Bu ayarlar logo, renk, hız, efekt, yazı tipi, ayna ve parlaklıktır.
+- **Bluetooth kilitlenmesi:** Bilgisayarın Bluetooth adaptörü yanıt vermezse servis adaptörü 5 dakika arayla en çok iki kez yeniden başlatır. Düzelmezse pencere, bilgisayarı tamamen kapatıp açmanızı isteyen bir uyarı gösterir. Uyarı için pencere açık ya da simge durumunda olmalıdır.
+- **Pencere:** Kapatınca saatin yanındaki simgeye küçülür. Simgeye tıklayınca açılır; çıkmak için sağ tıklayıp **Çıkış**’ı seçin. Bu davranış ve küçültülmüş başlatma **Otomatik çalışma** ayarlarından değiştirilebilir.
 - **Vardiya saatleri:** Normal nöbet 18:00'de başlar, ertesi sabah 08:30'da biter. Pazar nöbeti Pazar 08:30 ile Pazartesi 08:30 arasıdır. Nöbet tarihi her sabah 08:30'da değişir.
 - **Onaylar:** Göndermeden önce önizleme gösterilir (bu adım kapatılabilir). Kayıt silme, içe aktarmada var olan kaydı değiştirme, panel belleğini temizleme ve paneli kapatma için önce onay istenir.
 

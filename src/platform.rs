@@ -7,8 +7,12 @@ mod imp {
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
     use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
     use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-    use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject, SYNCHRONIZATION_SYNCHRONIZE};
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
+    use windows::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, OpenEventW, OpenMutexW, ReleaseMutex, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, FindWindowExW, GetWindowThreadProcessId, MessageBoxW, SetForegroundWindow, ASFW_ANY, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+    };
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
     use winreg::RegKey;
 
@@ -26,6 +30,54 @@ mod imp {
                 // The handle stays open for the life of the process.
                 Ok(_handle) => GetLastError() != ERROR_ALREADY_EXISTS,
                 Err(_) => true,
+            }
+        }
+    }
+
+    const WINDOW_TITLE: &str = "Nöbetçi Eczane Paneli";
+
+    fn show_event_name() -> HSTRING {
+        let suffix = if test_mode() { ".Test" } else { "" };
+        HSTRING::from(format!("Local\\NobetPanel.ShowWindow{suffix}"))
+    }
+
+    /// Signalled when a second launch wants the running window shown.
+    pub struct ShowRequests(Option<HANDLE>);
+
+    impl ShowRequests {
+        pub fn listen() -> ShowRequests {
+            // Auto-reset; the handle stays open for the life of the process.
+            ShowRequests(unsafe { CreateEventW(None, BOOL(0), BOOL(0), &show_event_name()) }.ok())
+        }
+        pub fn take(&self) -> bool {
+            self.0.is_some_and(|h| unsafe { WaitForSingleObject(h, 0) } == WAIT_OBJECT_0)
+        }
+    }
+
+    /// Ask the running instance to show its window; false if it does not listen.
+    pub fn request_show() -> bool {
+        unsafe {
+            let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, BOOL(0), &show_event_name()) else { return false };
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let ok = SetEvent(h).is_ok();
+            let _ = CloseHandle(h);
+            ok
+        }
+    }
+
+    /// Bring this process's main window in front of the others.
+    pub fn focus_main_window() {
+        unsafe {
+            let title = HSTRING::from(WINDOW_TITLE);
+            let mut after = HWND::default();
+            while let Ok(h) = FindWindowExW(HWND::default(), after, PCWSTR::null(), &title) {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                if pid == std::process::id() {
+                    let _ = SetForegroundWindow(h);
+                    return;
+                }
+                after = h;
             }
         }
     }
@@ -107,6 +159,23 @@ mod imp {
             let style = MB_OK | if error { MB_ICONERROR } else { MB_ICONINFORMATION };
             MessageBoxW(HWND::default(), &HSTRING::from(text), &HSTRING::from(title), style);
         }
+    }
+
+    /// Warning on top of other windows, without blocking the caller. While one
+    /// is open, further alerts are dropped instead of stacking up.
+    pub fn alert(title: &str, text: &str) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static OPEN: AtomicBool = AtomicBool::new(false);
+        if OPEN.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (title, text) = (HSTRING::from(title), HSTRING::from(text));
+        std::thread::spawn(move || {
+            unsafe {
+                MessageBoxW(HWND::default(), &text, &title, MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+            }
+            OPEN.store(false, Ordering::SeqCst);
+        });
     }
 
     fn command() -> Result<String, String> {

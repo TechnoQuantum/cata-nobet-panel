@@ -104,7 +104,9 @@ foreach ($dir in @([Environment]::GetFolderPath("Programs"), [Environment]::GetF
     $lnk.Save()
 }
 
-Start-Process $Exe
+# Through Explorer, so the window does not inherit administrator rights; otherwise
+# a later launch from the shortcut could not reach it.
+Start-Process explorer.exe -ArgumentList "`"$Exe`""
 Write-Host ""
 Write-Host "Kurulum tamamlandı. Servis durumu: $((Get-Service $ServiceName).Status)"
 Start-Sleep -Seconds 4

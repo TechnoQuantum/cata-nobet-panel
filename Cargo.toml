@@ -1,6 +1,6 @@
 [package]
 name = "nobet-panel"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "Windows desktop app that sends pharmacy duty rosters to iPIXEL-compatible BLE LED panels"
 publish = false
@@ -39,6 +39,7 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_System_EventLog",
     "Win32_System_Threading",
     "Win32_System_WinRT",
     "Win32_UI_WindowsAndMessaging",

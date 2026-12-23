@@ -31,6 +31,8 @@ The executable is not code-signed, so SmartScreen may warn on first start.
 - **Survives reboots.** Content is stored in a panel program slot (default 1) and that slot is selected as the panel's startup program. 1.x played the logo ticker from the volatile live slot, so a panel reboot or power cut left it on its default "LED" screen.
 - **Delivery confirmation.** Every 12 KB window and every command waits for the panel's acknowledgement; a send is only reported successful once the panel confirms it. Failed sends retry three times, automatic retries back off (30 s → 10 min).
 - **Re-sends when something changes.** A fingerprint of what the panel shows is stored; when the roster entry or any display setting (logo, colours, speed, effect, font, mirroring, brightness) changes, the panel is updated automatically.
+- **Adapter watchdog.** If the PC's Bluetooth adapter hangs, the service restarts it up to twice, 5 minutes apart. If that does not help, the window (open or minimized) asks for a full power-off.
+- **Notification area.** Closing the window hides it next to the clock; click the icon to reopen it, right-click to quit. This and starting minimized are options.
 - **Shift-aware.** Regular shifts run 18:00–08:30, Sunday duty Sunday 08:30–Monday 08:30; the duty date switches at 08:30.
 - **Confirmations.** Sends show a preview first (optional), and deleting records, overwriting imports, clearing panel memory or powering it off ask before acting.
 

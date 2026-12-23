@@ -38,6 +38,21 @@ component KV inherits HorizontalLayout {
     Text { text: root.value; color: Theme.text; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
 }
 
+// Notification area icon; the window hides here when closed.
+export component AppTray inherits SystemTrayIcon {
+    in property <string> status;
+    callback open();
+    callback quit();
+    icon: @image-url("../assets/nobet_panel.png");
+    tooltip: root.status == "" ? "Nöbetçi Eczane Paneli" : "Nöbetçi Eczane Paneli\n" + root.status;
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: "Aç"; activated => { root.open(); } }
+        MenuSeparator {}
+        MenuItem { title: "Çıkış"; activated => { root.quit(); } }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Nöbetçi Eczane Paneli";
     icon: @image-url("../assets/nobet_panel.png");
@@ -51,7 +66,7 @@ export component AppWindow inherits Window {
 
     // ---------- shell ----------
     in-out property <int> page: 0;
-    in property <string> version: "2.0.0";
+    in property <string> version: "2.1.0";
     in property <string> panel-text: "Panel durumu bilinmiyor";
     in property <int> panel-kind: 0;
     in property <bool> busy: false;
@@ -148,6 +163,8 @@ export component AppWindow inherits Window {
     in-out property <int> scan-interval: 20;
     in-out property <bool> startup;
     in-out property <bool> confirm-send: true;
+    in-out property <bool> start-minimized;
+    in-out property <bool> close-to-tray: true;
     in-out property <int> gif-budget: 40;
     in-out property <string> raw-hex;
     callback scan();
@@ -823,6 +840,9 @@ export component AppWindow inherits Window {
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                                 CheckBox { text: "Windows oturumu açılınca küçültülmüş başlat"; checked <=> root.startup; toggled => { root.toggle-startup(self.checked); } }
+                                CheckBox { text: "Elle açınca da küçültülmüş başlat"; checked <=> root.start-minimized; toggled => { root.panel-settings-changed(); } }
+                                CheckBox { text: "Kapatınca çıkma, saatin yanına küçült"; checked <=> root.close-to-tray; toggled => { root.panel-settings-changed(); } }
+                                Hint { text: "Küçültülen pencereyi saatin yanındaki simgeye tıklayarak ya da masaüstü kısayoluyla açabilirsiniz. Çıkmak için simgeye sağ tıklayıp “Çıkış”ı seçin."; }
                             }
                         }
                     }

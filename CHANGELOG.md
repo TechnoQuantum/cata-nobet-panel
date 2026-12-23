@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.1.0 - 2026-12-23
+
+### Fixed
+
+- A hung Bluetooth adapter in the PC was reported as "panel not found", and the panel silently kept showing an old duty list for days. The app now recognises it from the driver's timeouts in the Windows event log and says that the adapter is the problem.
+- Errors of the automatic scan (for example Bluetooth switched off) are written to the log.
+
+### Added
+
+- The service restarts a hung adapter by itself, up to twice, 5 minutes apart. Some hangs only clear after a full power-off; the window then shows a warning on top of other windows, repeated every 12 hours.
+- Notification area icon with "Aç" and "Çıkış". Closing the window now keeps the app there (can be turned off), and sign-in starts go there too.
+- Option to start minimized on every launch.
+- Starting the app again from its shortcut shows the running window instead of an "already running" message.
+- `--command adapter` writes the adapter's state to the log.
+
 ## 2.0.0 - 2026-11-07
 
 Complete rewrite in Rust with a Slint UI. The 1.x Python app is kept in `legacy/`.
